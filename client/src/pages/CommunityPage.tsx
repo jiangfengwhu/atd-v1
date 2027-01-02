@@ -4940,6 +4940,7 @@ export function CommunityPage() {
         tags: updated.tags,
         mentions: updated.mentions,
         contentWarning: updated.contentWarning,
+        selfLabels: updated.selfLabels,
         isSensitive: updated.isSensitive,
         hideLinkPreview: updated.hideLinkPreview,
         poll: updated.poll,

@@ -1,3 +1,8 @@
+import {
+  normalizePostSelfLabels,
+  POST_SELF_LABEL_KEYS,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
 import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   areImageFocusEqual,
@@ -26,6 +31,7 @@ export interface PostEditorSnapshot {
   editedAt: string | null;
   content: string;
   contentWarning: string;
+  selfLabels: PostSelfLabel[];
   isSensitive: boolean;
   hideLinkPreview: boolean;
   replyPolicy: ReplyPolicy;
@@ -39,6 +45,7 @@ export interface PostEditorSnapshot {
 export interface PostEditorDraftState {
   content: string;
   contentWarning: string;
+  selfLabels?: readonly PostSelfLabel[];
   isSensitive: boolean;
   hideLinkPreview: boolean;
   replyPolicy: ReplyPolicy;
@@ -84,12 +91,28 @@ export function extractEditorExtraTags(
   return (post.tags ?? []).filter((tag) => !inlineSet.has(tag));
 }
 
+const POST_SELF_LABEL_RANK = new Map<PostSelfLabel, number>(
+  POST_SELF_LABEL_KEYS.map((key, idx) => [key, idx]),
+);
+
+export function normalizeEditorSelfLabels(
+  raw: readonly PostSelfLabel[] | null | undefined,
+): PostSelfLabel[] {
+  const valid = normalizePostSelfLabels(raw);
+  if (valid.length <= 1) return valid;
+  return [...valid].sort(
+    (a, b) =>
+      (POST_SELF_LABEL_RANK.get(a) ?? 0) - (POST_SELF_LABEL_RANK.get(b) ?? 0),
+  );
+}
+
 export function createPostEditorSnapshot(post: PostItem): PostEditorSnapshot {
   return {
     postId: post.id,
     editedAt: post.editedAt ?? null,
     content: post.content,
     contentWarning: post.contentWarning ?? '',
+    selfLabels: normalizeEditorSelfLabels(post.selfLabels),
     isSensitive: Boolean(post.isSensitive),
     hideLinkPreview: Boolean(post.hideLinkPreview),
     replyPolicy: post.replyPolicy ?? 'everyone',
@@ -137,6 +160,7 @@ export function arePostEditorSnapshotsEqual(
     a.postId === b.postId &&
     a.content === b.content &&
     a.contentWarning === b.contentWarning &&
+    areStringArraysEqual(a.selfLabels, b.selfLabels) &&
     a.isSensitive === b.isSensitive &&
     a.hideLinkPreview === b.hideLinkPreview &&
     a.replyPolicy === b.replyPolicy &&
@@ -154,6 +178,14 @@ export function isPostEditorDirty(
 ): boolean {
   if (draft.content !== snapshot.content) return true;
   if (draft.contentWarning !== snapshot.contentWarning) return true;
+  if (
+    !areStringArraysEqual(
+      normalizeEditorSelfLabels(draft.selfLabels),
+      snapshot.selfLabels,
+    )
+  ) {
+    return true;
+  }
   if (draft.isSensitive !== snapshot.isSensitive) return true;
   if (draft.hideLinkPreview !== snapshot.hideLinkPreview) return true;
   if (draft.replyPolicy !== snapshot.replyPolicy) return true;

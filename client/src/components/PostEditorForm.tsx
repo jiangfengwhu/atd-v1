@@ -1,3 +1,9 @@
+import {
+  hasMediaSensitiveSelfLabel,
+  isMediaSensitiveSelfLabel,
+  POST_SELF_LABEL_DEFINITIONS,
+  type PostSelfLabel,
+} from '@shared/display-preferences';
 import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   isDefaultImageFocus,
@@ -6,7 +12,6 @@ import {
 } from '@shared/image-focus';
 import { type PostLanguageCode, SUPPORTED_LANGUAGES } from '@shared/languages';
 import {
-  AlertTriangle,
   BarChart3,
   Globe,
   Hash,
@@ -18,6 +23,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { ComposerLinkPreviewControl } from '@/components/ComposerLinkPreviewControl';
+import { ComposerContentWarningPanel } from '@/components/ComposerSecondaryPanels';
 import { LazyDialogBoundary } from '@/components/LazyBoundaries';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
@@ -50,6 +56,7 @@ import {
   createPostEditorSnapshot,
   isPostEditorDirty,
   normalizeEditorImages,
+  normalizeEditorSelfLabels,
   type PostEditorSnapshot,
   resolvePostEditorSyncAction,
 } from '@/lib/postEditorState';
@@ -61,6 +68,10 @@ const UPLOAD_PATH_REGEX =
   /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}(?:\.(?:png|jpg|jpeg|webp|gif))?$/;
 const STATIC_AVATAR_PATH_REGEX =
   /^\/avatars\/[a-zA-Z0-9_-]{1,80}\.(?:svg|png|webp|jpg|jpeg)$/;
+const MEDIA_SENSITIVE_SELF_LABELS: ReadonlyArray<PostSelfLabel> =
+  POST_SELF_LABEL_DEFINITIONS.filter((item) => item.isMediaSensitive).map(
+    (item) => item.key,
+  );
 
 const ImageFocalPointDialog = React.lazy(() =>
   import('@/components/ImageFocalPointDialog').then((m) => ({
@@ -119,6 +130,9 @@ export function PostEditorForm({
   const [content, setContent] = React.useState(snapshot.content);
   const [contentWarning, setContentWarning] = React.useState(
     snapshot.contentWarning,
+  );
+  const [selfLabels, setSelfLabels] = React.useState<PostSelfLabel[]>(
+    snapshot.selfLabels,
   );
   const [isSensitive, setIsSensitive] = React.useState(snapshot.isSensitive);
   const [hideLinkPreview, setHideLinkPreview] = React.useState(
@@ -203,12 +217,49 @@ export function PostEditorForm({
   const [error, setError] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
+  const normalizedSelfLabels = React.useMemo(
+    () => normalizeEditorSelfLabels(selfLabels),
+    [selfLabels],
+  );
+  const effectiveSelfLabels = React.useMemo(
+    () =>
+      hasPoll
+        ? normalizedSelfLabels.filter(
+            (label) => !isMediaSensitiveSelfLabel(label),
+          )
+        : normalizedSelfLabels,
+    [hasPoll, normalizedSelfLabels],
+  );
+  const hasMediaSensitiveLabel =
+    !hasPoll && hasMediaSensitiveSelfLabel(normalizedSelfLabels);
+  const effectiveIsSensitive = hasPoll
+    ? false
+    : hasMediaSensitiveLabel || isSensitive;
+
+  const handleToggleSelfLabel = React.useCallback(
+    (label: PostSelfLabel) => {
+      setSelfLabels((prev) => {
+        if (prev.includes(label)) {
+          return normalizeEditorSelfLabels(
+            prev.filter((item) => item !== label),
+          );
+        }
+        if (hasPoll && isMediaSensitiveSelfLabel(label)) {
+          return prev;
+        }
+        return normalizeEditorSelfLabels([...prev, label]);
+      });
+    },
+    [hasPoll],
+  );
+
   const isDirty = React.useMemo(
     () =>
       isPostEditorDirty(snapshot, {
         content,
         contentWarning,
-        isSensitive,
+        selfLabels: effectiveSelfLabels,
+        isSensitive: effectiveIsSensitive,
         hideLinkPreview,
         replyPolicy,
         replyRules,
@@ -223,7 +274,8 @@ export function PostEditorForm({
       snapshot,
       content,
       contentWarning,
-      isSensitive,
+      effectiveSelfLabels,
+      effectiveIsSensitive,
       hideLinkPreview,
       replyPolicy,
       replyRules,
@@ -248,6 +300,7 @@ export function PostEditorForm({
       setSnapshot(nextSnapshot);
       setContent(nextSnapshot.content);
       setContentWarning(nextSnapshot.contentWarning);
+      setSelfLabels(nextSnapshot.selfLabels);
       setIsSensitive(nextSnapshot.isSensitive);
       setHideLinkPreview(nextSnapshot.hideLinkPreview);
       setReplyPolicy(nextSnapshot.replyPolicy);
@@ -539,7 +592,8 @@ export function PostEditorForm({
         imageUrl: finalImages[0]?.url ?? '',
         tags: extraTags,
         contentWarning: trimmedCw,
-        isSensitive: hasPoll ? false : isSensitive,
+        selfLabels: effectiveSelfLabels,
+        isSensitive: effectiveIsSensitive,
         hideLinkPreview,
         replyPolicy,
         replyRules,
@@ -549,6 +603,9 @@ export function PostEditorForm({
       const savedSnapshot = createPostEditorSnapshot(res.post);
       snapshotRef.current = savedSnapshot;
       setSnapshot(savedSnapshot);
+      setContentWarning(savedSnapshot.contentWarning);
+      setSelfLabels(savedSnapshot.selfLabels);
+      setIsSensitive(savedSnapshot.isSensitive);
       setRemoteEditedNotice(false);
       resetMediaQueue(normalizeEditorImages(res.post));
       setImageUrlInput('');
@@ -934,48 +991,58 @@ export function PostEditorForm({
         </div>
       </div>
 
-      {/* Optional Content Warning & Sensitive Media Controls */}
-      <div className="space-y-2 rounded-xl border border-line-subtle bg-surface-subtle/60 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <label
-            htmlFor={cwInputId}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
-          >
-            <AlertTriangle className="h-3.5 w-3.5 text-warning-fg" />
-            <span>内容警告（可选，默认折叠正文）</span>
-          </label>
-          <span className="text-[11px] text-ink-muted tabular-nums">
-            {contentWarning.length}/100
-          </span>
-        </div>
-        <Input
-          id={cwInputId}
-          data-testid="edit-post-cw-input"
-          type="text"
-          maxLength={100}
-          value={contentWarning}
-          onChange={(e) => setContentWarning(e.target.value.slice(0, 100))}
-          disabled={saving}
-          placeholder="输入内容警告提示（清空即移除警告，最多 100 字）..."
-          className="h-9 text-xs"
-        />
+      {/* Optional Self-Labels, Content Warning & Sensitive Media Controls */}
+      <ComposerContentWarningPanel
+        inputId={cwInputId}
+        testIdPrefix="edit-post"
+        contentWarning={contentWarning}
+        selfLabels={normalizedSelfLabels}
+        disabledSelfLabels={hasPoll ? MEDIA_SENSITIVE_SELF_LABELS : undefined}
+        submitting={saving}
+        placeholder="输入内容警告提示（清空即移除警告，最多 100 字）..."
+        helperText={
+          hasPoll
+            ? '当前动态包含投票，仅支持选择非媒体类标签（如剧透）；读者将按「设置 → 显示偏好」中的分类规则自动显示、折叠警告或隐藏。'
+            : undefined
+        }
+        onChange={setContentWarning}
+        onToggleSelfLabel={handleToggleSelfLabel}
+      >
         {!hasPoll &&
           (images.length > 0 ||
             imageUrlInput.trim().length > 0 ||
-            isSensitive) && (
-            <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
-              <input
-                type="checkbox"
-                data-testid="edit-post-sensitive-checkbox"
-                checked={isSensitive}
-                disabled={saving}
-                onChange={(e) => setIsSensitive(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
-              />
-              <span>标记为敏感图片（默认模糊遮罩）</span>
-            </label>
+            isSensitive ||
+            hasMediaSensitiveLabel) && (
+            <div className="space-y-1 border-t border-warning-border/60 pt-2">
+              <label
+                className={cn(
+                  'inline-flex items-center gap-2 text-xs select-none',
+                  saving || hasMediaSensitiveLabel
+                    ? 'cursor-not-allowed text-ink-muted'
+                    : 'cursor-pointer text-ink-secondary',
+                )}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="edit-post-sensitive-checkbox"
+                  checked={effectiveIsSensitive}
+                  disabled={saving || hasMediaSensitiveLabel}
+                  onChange={(e) => setIsSensitive(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent disabled:cursor-not-allowed"
+                />
+                <span>标记为敏感图片（默认模糊遮罩）</span>
+              </label>
+              {hasMediaSensitiveLabel && (
+                <p
+                  data-testid="edit-post-sensitive-lock-hint"
+                  className="text-[11px] leading-relaxed text-warning-fg"
+                >
+                  已选媒体敏感标签时将自动启用敏感图片遮罩，移除相关标签后可取消
+                </p>
+              )}
+            </div>
           )}
-      </div>
+      </ComposerContentWarningPanel>
 
       {(uploading || hasFailedImages) && (
         <div
