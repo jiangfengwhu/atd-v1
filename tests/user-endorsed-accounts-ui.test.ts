@@ -9,7 +9,9 @@ import {
 import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EndorsedAccountsManager } from '@/components/EndorsedAccountsManager';
+import { FeaturedTagsManager } from '@/components/FeaturedTagsManager';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
+import { moveCurationItem } from '@/hooks/useProfileCurationList';
 import type { FollowUserItem } from '@/lib/api';
 import {
   dismissEndorsedGuide,
@@ -298,5 +300,69 @@ describe('Endorsed accounts shared helpers, events, SafetyActionMenu, and Endors
       html,
       /data-testid="endorsed-account-add-u-extra"[^>]*disabled=""/,
     );
+  });
+
+  it('reorders items immutably and rejects out-of-bounds moves in moveCurationItem', () => {
+    const original = ['a', 'b', 'c'] as const;
+
+    const movedUp = moveCurationItem(original, 1, -1);
+    assert.deepEqual(movedUp, ['b', 'a', 'c']);
+    assert.deepEqual(original, ['a', 'b', 'c']);
+
+    const movedDown = moveCurationItem(original, 1, 1);
+    assert.deepEqual(movedDown, ['a', 'c', 'b']);
+    assert.deepEqual(original, ['a', 'b', 'c']);
+
+    // Boundary and invalid index checks
+    assert.equal(moveCurationItem(original, 0, -1), null);
+    assert.equal(moveCurationItem(original, 2, 1), null);
+    assert.equal(moveCurationItem(original, -1, 1), null);
+    assert.equal(moveCurationItem(original, 3, -1), null);
+    assert.equal(moveCurationItem([], 0, 1), null);
+    assert.equal(moveCurationItem(['only'], 0, -1), null);
+    assert.equal(moveCurationItem(['only'], 0, 1), null);
+  });
+
+  it('renders FeaturedTagsManager via shared card shell with input topSlot and expected data-testids', () => {
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(FeaturedTagsManager, {
+        active: false,
+        initialTags: [],
+      }),
+    );
+    assert.match(emptyHtml, /data-testid="featured-tags-manager"/);
+    assert.match(emptyHtml, /data-testid="featured-tags-count-badge"/);
+    assert.match(emptyHtml, /0\/10/);
+    assert.match(emptyHtml, /data-testid="featured-tags-input"/);
+    assert.match(emptyHtml, /data-testid="featured-tags-add-btn"/);
+    assert.match(emptyHtml, /data-testid="featured-tags-empty"/);
+    assert.ok(
+      emptyHtml.indexOf('data-testid="featured-tags-input"') <
+        emptyHtml.indexOf('data-testid="featured-tags-empty"'),
+    );
+
+    const listHtml = renderToStaticMarkup(
+      React.createElement(FeaturedTagsManager, {
+        active: false,
+        initialTags: [
+          {
+            tag: '摄影',
+            postsCount: 5,
+            position: 0,
+            createdAt: '2026-12-26T10:00:00.000Z',
+          },
+          {
+            tag: 'TypeScript',
+            postsCount: 2,
+            position: 1,
+            createdAt: '2026-12-26T10:05:00.000Z',
+          },
+        ],
+      }),
+    );
+    assert.match(listHtml, /2\/10/);
+    assert.match(listHtml, /data-testid="featured-tags-manage-list"/);
+    assert.match(listHtml, /data-testid="featured-tag-manage-item-摄影"/);
+    assert.match(listHtml, /data-testid="featured-tag-remove-TypeScript"/);
   });
 });
