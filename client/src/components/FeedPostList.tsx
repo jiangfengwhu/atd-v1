@@ -1,3 +1,12 @@
+import {
+  DEFAULT_ALWAYS_EXPAND_CW,
+  DEFAULT_LABEL_PREFERENCES,
+  DEFAULT_MEDIA_DISPLAY_MODE,
+  type LabelPreferences,
+  type MediaDisplayMode,
+  resolvePostLabelDisplay,
+  shouldBlurMediaWithSelfLabels,
+} from '@shared/display-preferences';
 import type { PostLanguageCode } from '@shared/languages';
 import * as React from 'react';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
@@ -7,6 +16,11 @@ import { ReadingMarkerDivider } from '@/components/ReadingMarkerDivider';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { PollSummary, PostItem, ShareChannel } from '@/lib/api';
 import type { RequireAuthHandler } from '@/lib/authPrompt';
+import {
+  useAlwaysExpandCw,
+  useLabelPreferences,
+  useMediaDisplayMode,
+} from '@/lib/displayPreferences';
 import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
@@ -124,18 +138,69 @@ function areFeedPostListPropsEqual(
   );
 }
 
+export interface FindFirstPriorityLcpPostIndexOptions {
+  alwaysExpandCw?: boolean;
+  mediaDisplayMode?: MediaDisplayMode;
+  labelPreferences?: Partial<LabelPreferences> | null;
+  hiddenPostIds?: ReadonlySet<string>;
+}
+
 export function findFirstPriorityLcpPostIndex(
   posts: readonly PostItem[],
+  options?: FindFirstPriorityLcpPostIndexOptions,
 ): number {
-  return posts.findIndex(
-    (post) =>
-      !post.poll &&
-      !post.isSensitive &&
+  const alwaysExpandCw = options?.alwaysExpandCw ?? DEFAULT_ALWAYS_EXPAND_CW;
+  const mediaDisplayMode =
+    options?.mediaDisplayMode ?? DEFAULT_MEDIA_DISPLAY_MODE;
+  const labelPreferences =
+    options?.labelPreferences ?? DEFAULT_LABEL_PREFERENCES;
+  const hiddenPostIds = options?.hiddenPostIds;
+
+  return posts.findIndex((post) => {
+    if (hiddenPostIds?.has(post.id)) {
+      return false;
+    }
+    if (post.poll) {
+      return false;
+    }
+    if (
       normalizePostImages({
         images: post.images,
         imageUrl: post.imageUrl,
-      }).length > 0,
-  );
+      }).length === 0
+    ) {
+      return false;
+    }
+    if ((post.filteredBy?.length ?? 0) > 0) {
+      return false;
+    }
+
+    const labelDisplay = resolvePostLabelDisplay(
+      post.selfLabels,
+      labelPreferences,
+    );
+    if (labelDisplay.action === 'hide' || labelDisplay.action === 'warn') {
+      return false;
+    }
+
+    const hasContentWarning = (post.contentWarning ?? '').trim().length > 0;
+    if (hasContentWarning && !alwaysExpandCw) {
+      return false;
+    }
+
+    if (
+      shouldBlurMediaWithSelfLabels({
+        isSensitive: Boolean(post.isSensitive),
+        selfLabels: post.selfLabels,
+        mediaDisplayMode,
+        labelPreferences,
+      })
+    ) {
+      return false;
+    }
+
+    return true;
+  });
 }
 
 export const FeedPostList = React.memo(function FeedPostList({
@@ -200,9 +265,19 @@ export const FeedPostList = React.memo(function FeedPostList({
     onViewHistory,
   });
 
+  const alwaysExpandCw = useAlwaysExpandCw();
+  const mediaDisplayMode = useMediaDisplayMode();
+  const labelPreferences = useLabelPreferences();
+
   const firstImagePostIndex = React.useMemo(
-    () => findFirstPriorityLcpPostIndex(posts),
-    [posts],
+    () =>
+      findFirstPriorityLcpPostIndex(posts, {
+        alwaysExpandCw,
+        mediaDisplayMode,
+        labelPreferences,
+        hiddenPostIds,
+      }),
+    [posts, alwaysExpandCw, mediaDisplayMode, labelPreferences, hiddenPostIds],
   );
 
   return (

@@ -19,6 +19,10 @@ import {
 } from '@/components/FeedPostList';
 import { PostImagesGrid } from '@/components/PostImagesGrid';
 import type { PostItem } from '@/lib/api';
+import {
+  resetDisplayPreferencesStateForTests,
+  syncActiveDisplayPreferencesUser,
+} from '@/lib/displayPreferences';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -67,12 +71,16 @@ function makeFeedPost(overrides: Partial<PostItem> = {}): PostItem {
   };
 }
 
-function renderFeedList(posts: PostItem[]): string {
+function renderFeedList(
+  posts: PostItem[],
+  options?: { hiddenPostIds?: ReadonlySet<string> },
+): string {
   const noop = () => {};
   return renderToStaticMarkup(
     React.createElement(FeedPostList, {
       posts,
       currentUserId: null,
+      hiddenPostIds: options?.hiddenPostIds,
       total: posts.length,
       baseOffset: 0,
       hasMore: false,
@@ -385,6 +393,289 @@ describe('FeedPostList dynamic LCP priority, App.tsx lazy routing, and public ro
     );
     assert.match(imgs[1], /\bloading="eager"/);
     assert.match(imgs[1], /\bfetchpriority="high"/i);
+  });
+
+  it('skips content warning, self-label, muted-word, and hidden posts under default preferences', () => {
+    resetDisplayPreferencesStateForTests();
+    const posts: PostItem[] = [
+      makeFeedPost({
+        id: 'post-hidden',
+        content: '用户隐藏的带图动态',
+        images: [
+          { url: 'https://cdn.example.com/hidden-img.webp', alt: '隐藏图' },
+        ],
+      }),
+      makeFeedPost({
+        id: 'post-cw',
+        content: '带内容警告的图',
+        contentWarning: '剧透预警',
+        images: [{ url: 'https://cdn.example.com/cw-img.webp', alt: 'CW图' }],
+      }),
+      makeFeedPost({
+        id: 'post-spoiler',
+        content: '自标剧透动态',
+        selfLabels: ['spoiler'],
+        images: [
+          { url: 'https://cdn.example.com/spoiler-img.webp', alt: '剧透图' },
+        ],
+      }),
+      makeFeedPost({
+        id: 'post-nudity',
+        content: '自标裸露动态',
+        selfLabels: ['nudity'],
+        images: [
+          { url: 'https://cdn.example.com/nudity-img.webp', alt: '裸露图' },
+        ],
+      }),
+      makeFeedPost({
+        id: 'post-muted-word',
+        content: '命中屏蔽词动态',
+        filteredBy: [{ ruleId: 'rule-1', keyword: '剧透', action: 'warn' }],
+        images: [
+          { url: 'https://cdn.example.com/muted-img.webp', alt: '屏蔽词图' },
+        ],
+      }),
+      makeFeedPost({
+        id: 'post-visible-target',
+        content: '真正可见的首条图片动态',
+        images: [
+          {
+            url: 'https://cdn.example.com/first-visible.webp',
+            alt: '真正可见首图',
+          },
+        ],
+      }),
+      makeFeedPost({
+        id: 'post-later-visible',
+        content: '后续可见图片动态',
+        images: [
+          {
+            url: 'https://cdn.example.com/second-visible.webp',
+            alt: '后续可见图',
+          },
+        ],
+      }),
+    ];
+
+    const hiddenPostIds = new Set(['post-hidden']);
+    assert.equal(findFirstPriorityLcpPostIndex(posts, { hiddenPostIds }), 5);
+    // Without hiddenPostIds (single-arg call), posts[0] is eligible while CW/self-label/muted posts are skipped
+    assert.equal(findFirstPriorityLcpPostIndex(posts.slice(1)), 4);
+
+    const html = renderFeedList(posts, { hiddenPostIds });
+    const imgs = extractImgTags(html);
+    assert.equal(imgs.length, 2);
+    assert.match(
+      imgs[0],
+      /src="https:\/\/cdn\.example\.com\/first-visible\.webp"/,
+    );
+    assert.match(imgs[0], /\bloading="eager"/);
+    assert.match(imgs[0], /\bfetchpriority="high"/i);
+    assert.match(
+      imgs[1],
+      /src="https:\/\/cdn\.example\.com\/second-visible\.webp"/,
+    );
+    assert.match(imgs[1], /\bloading="lazy"/);
+    assert.doesNotMatch(imgs[1], /\bfetchpriority=/i);
+  });
+
+  it('respects custom display preferences (alwaysExpandCw, labelPreferences, mediaDisplayMode) and keeps SSR output aligned', () => {
+    try {
+      // 1. alwaysExpandCw: true promotes plain CW post, but still skips post with selfLabels warn
+      const cwPosts: PostItem[] = [
+        makeFeedPost({
+          id: 'post-cw-and-spoiler',
+          content: '同时带 CW 与剧透标签',
+          contentWarning: '含剧透',
+          selfLabels: ['spoiler'],
+          images: [
+            {
+              url: 'https://cdn.example.com/cw-spoiler.webp',
+              alt: 'CW加剧透',
+            },
+          ],
+        }),
+        makeFeedPost({
+          id: 'post-plain-cw',
+          content: '仅带普通内容警告',
+          contentWarning: '长文预警',
+          images: [
+            { url: 'https://cdn.example.com/plain-cw.webp', alt: '普通CW图' },
+          ],
+        }),
+      ];
+
+      assert.equal(
+        findFirstPriorityLcpPostIndex(cwPosts, { alwaysExpandCw: true }),
+        1,
+      );
+      syncActiveDisplayPreferencesUser({
+        id: 'user-cw',
+        alwaysExpandCw: true,
+      });
+      const cwHtml = renderFeedList(cwPosts);
+      const cwImgs = extractImgTags(cwHtml);
+      assert.equal(cwImgs.length, 1);
+      assert.match(
+        cwImgs[0],
+        /src="https:\/\/cdn\.example\.com\/plain-cw\.webp"/,
+      );
+      assert.match(cwImgs[0], /\bloading="eager"/);
+      assert.match(cwImgs[0], /\bfetchpriority="high"/i);
+
+      // 2. labelPreferences: hide skips hidden-by-label post, show promotes matching self-label post
+      const labelPosts: PostItem[] = [
+        makeFeedPost({
+          id: 'post-hidden-by-label',
+          content: '标签隐藏动态',
+          selfLabels: ['graphic_media'],
+          images: [
+            {
+              url: 'https://cdn.example.com/hidden-label.webp',
+              alt: '隐藏标签图',
+            },
+          ],
+        }),
+        makeFeedPost({
+          id: 'post-nudity-shown',
+          content: '用户允许直接显示的裸露标签动态',
+          selfLabels: ['nudity'],
+          images: [
+            {
+              url: 'https://cdn.example.com/nudity-shown.webp',
+              alt: '允许显示的裸露图',
+            },
+          ],
+        }),
+        makeFeedPost({
+          id: 'post-spoiler-shown',
+          content: '用户允许直接显示的剧透标签动态',
+          selfLabels: ['spoiler'],
+          images: [
+            {
+              url: 'https://cdn.example.com/spoiler-shown.webp',
+              alt: '允许显示的剧透图',
+            },
+          ],
+        }),
+      ];
+
+      const customLabelPrefs = {
+        graphic_media: 'hide' as const,
+        nudity: 'show' as const,
+        spoiler: 'show' as const,
+        sexual: 'warn' as const,
+      };
+      assert.equal(
+        findFirstPriorityLcpPostIndex(labelPosts, {
+          labelPreferences: customLabelPrefs,
+        }),
+        1,
+      );
+      syncActiveDisplayPreferencesUser({
+        id: 'user-labels',
+        labelPreferences: customLabelPrefs,
+      });
+      const labelHtml = renderFeedList(labelPosts);
+      const labelImgs = extractImgTags(labelHtml);
+      assert.equal(labelImgs.length, 2);
+      assert.match(
+        labelImgs[0],
+        /src="https:\/\/cdn\.example\.com\/nudity-shown\.webp"/,
+      );
+      assert.match(labelImgs[0], /\bloading="eager"/);
+      assert.match(labelImgs[0], /\bfetchpriority="high"/i);
+      assert.match(
+        labelImgs[1],
+        /src="https:\/\/cdn\.example\.com\/spoiler-shown\.webp"/,
+      );
+      assert.match(labelImgs[1], /\bloading="lazy"/);
+      assert.doesNotMatch(labelImgs[1], /\bfetchpriority=/i);
+
+      // 3. mediaDisplayMode: show_all promotes sensitive post; hide_all returns -1 with no high-priority LCP image
+      const sensitivePosts: PostItem[] = [
+        makeFeedPost({
+          id: 'post-sensitive-only',
+          content: '敏感标记图片动态',
+          isSensitive: true,
+          images: [
+            {
+              url: 'https://cdn.example.com/sensitive-show-all.webp',
+              alt: '敏感图',
+            },
+          ],
+        }),
+        makeFeedPost({
+          id: 'post-normal-after-sensitive',
+          content: '普通图片动态',
+          images: [
+            {
+              url: 'https://cdn.example.com/normal-after.webp',
+              alt: '普通图',
+            },
+          ],
+        }),
+      ];
+
+      assert.equal(
+        findFirstPriorityLcpPostIndex(sensitivePosts, {
+          mediaDisplayMode: 'show_all',
+        }),
+        0,
+      );
+      syncActiveDisplayPreferencesUser({
+        id: 'user-show-all',
+        mediaDisplayMode: 'show_all',
+      });
+      const showAllHtml = renderFeedList(sensitivePosts);
+      const showAllImgs = extractImgTags(showAllHtml);
+      assert.equal(showAllImgs.length, 2);
+      assert.match(
+        showAllImgs[0],
+        /src="https:\/\/cdn\.example\.com\/sensitive-show-all\.webp"/,
+      );
+      assert.match(showAllImgs[0], /\bloading="eager"/);
+      assert.match(showAllImgs[0], /\bfetchpriority="high"/i);
+      assert.match(showAllImgs[1], /\bloading="lazy"/);
+      assert.doesNotMatch(showAllImgs[1], /\bfetchpriority=/i);
+
+      assert.equal(
+        findFirstPriorityLcpPostIndex(sensitivePosts, {
+          mediaDisplayMode: 'hide_all',
+        }),
+        -1,
+      );
+      syncActiveDisplayPreferencesUser({
+        id: 'user-hide-all',
+        mediaDisplayMode: 'hide_all',
+      });
+      const hideAllHtml = renderFeedList(sensitivePosts);
+      const hideAllImgs = extractImgTags(hideAllHtml);
+      assert.equal(hideAllImgs.length, 2);
+      for (const img of hideAllImgs) {
+        assert.match(img, /\bloading="lazy"/);
+        assert.doesNotMatch(img, /\bfetchpriority=/i);
+      }
+
+      // 4. Returns -1 when all image posts are collapsed or blurred under default preferences
+      assert.equal(
+        findFirstPriorityLcpPostIndex([
+          makeFeedPost({
+            id: 'only-cw',
+            contentWarning: '折叠',
+            images: [{ url: 'https://cdn.example.com/1.webp', alt: '1' }],
+          }),
+          makeFeedPost({
+            id: 'only-nudity',
+            selfLabels: ['nudity'],
+            images: [{ url: 'https://cdn.example.com/2.webp', alt: '2' }],
+          }),
+        ]),
+        -1,
+      );
+    } finally {
+      resetDisplayPreferencesStateForTests();
+    }
   });
 
   it('wires dynamic firstImagePostIndex from FeedPostList through PostCard to PostImagesGrid', () => {
