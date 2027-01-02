@@ -54,8 +54,8 @@ import {
   type QuotePolicy,
 } from './quote-policy';
 import {
+  buildReplyRuleListsStatements,
   extractReplyRuleListIds,
-  fetchReplyRuleListsMap,
   type HydratedReplyRule,
   hydrateReplyRulesForViewer,
   normalizeReplyPolicy,
@@ -1197,6 +1197,7 @@ export async function fetchPostEnrichments(
     mentionPostIds?: string[];
     ticketPostIds?: string[];
     pollPostIds?: string[];
+    replyRuleListIds?: string[];
     viewerId?: string | null;
     nowIso?: string;
     viewerHasActiveMutedWords?: boolean;
@@ -1224,6 +1225,7 @@ export async function fetchPostEnrichments(
   >;
   pollsMap: Map<string, PollSummary>;
   filteredByMap: Map<string, PostFilterMatch[]>;
+  replyRuleListsMap?: Map<string, ReplyRuleListRecord>;
 }> {
   const quotePermissionPosts = options?.quotePermissionPosts ?? [];
   const buildQuotePermissionsMap = (
@@ -1260,6 +1262,7 @@ export async function fetchPostEnrichments(
       quotePermissionsMap: new Map(),
       pollsMap: new Map(),
       filteredByMap: new Map(),
+      replyRuleListsMap: undefined,
     };
   }
 
@@ -1341,6 +1344,11 @@ export async function fetchPostEnrichments(
         )
       : [];
 
+  const replyRuleListStmts = buildReplyRuleListsStatements(
+    db,
+    options?.replyRuleListIds ?? [],
+  );
+
   const allStmts = [
     ...mentionStmts,
     ...ticketStmts,
@@ -1353,6 +1361,7 @@ export async function fetchPostEnrichments(
     ...optionStmts,
     ...voteStmts,
     ...warnMatchStmts,
+    ...replyRuleListStmts,
   ];
 
   if (allStmts.length === 0) {
@@ -1365,6 +1374,7 @@ export async function fetchPostEnrichments(
       quotePermissionsMap: buildQuotePermissionsMap(new Set(), new Set()),
       pollsMap: new Map(),
       filteredByMap: new Map(),
+      replyRuleListsMap: undefined,
     };
   }
 
@@ -1574,6 +1584,21 @@ export async function fetchPostEnrichments(
     }
   }
 
+  let replyRuleListsMap: Map<string, ReplyRuleListRecord> | undefined;
+  if (replyRuleListStmts.length > 0) {
+    replyRuleListsMap = new Map<string, ReplyRuleListRecord>();
+    for (let i = 0; i < replyRuleListStmts.length; i += 1, cursor += 1) {
+      const rows = batchResults[cursor]?.results as
+        | ReplyRuleListRecord[]
+        | undefined;
+      if (rows) {
+        for (const row of rows) {
+          replyRuleListsMap.set(row.id, row);
+        }
+      }
+    }
+  }
+
   return {
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
@@ -1586,6 +1611,7 @@ export async function fetchPostEnrichments(
     ),
     pollsMap: mapPollRows(pollRows, pollOptionRows, pollVoteRows),
     filteredByMap,
+    replyRuleListsMap,
   };
 }
 
@@ -1653,6 +1679,17 @@ export async function hydratePosts(
     .filter((row) => row.has_poll === undefined || Boolean(row.has_poll))
     .map((row) => row.id);
 
+  const replyRuleListIds: string[] = [];
+  for (const row of rows) {
+    if (row.reply_rules_json) {
+      const parsed = parseReplyRulesJson(row.reply_rules_json);
+      const ids = extractReplyRuleListIds(parsed);
+      for (const id of ids) {
+        replyRuleListIds.push(id);
+      }
+    }
+  }
+
   const hasNonSelfPostsForViewer = Boolean(
     viewerId && rows.some((row) => row.author_id !== viewerId),
   );
@@ -1661,6 +1698,7 @@ export async function hydratePosts(
     mentionPostIds.length > 0 ||
     ticketPostIds.length > 0 ||
     pollPostIds.length > 0 ||
+    replyRuleListIds.length > 0 ||
     hasNonSelfPostsForViewer;
 
   const {
@@ -1672,6 +1710,7 @@ export async function hydratePosts(
     quotePermissionsMap,
     pollsMap,
     filteredByMap,
+    replyRuleListsMap,
   } = needsEnrichment
     ? await fetchPostEnrichments(db, postIds, {
         quotedPostIds,
@@ -1680,6 +1719,7 @@ export async function hydratePosts(
         mentionPostIds,
         ticketPostIds,
         pollPostIds,
+        replyRuleListIds,
         viewerId,
         nowIso: options?.nowIso,
         viewerHasActiveMutedWords: options?.viewerHasActiveMutedWords,
@@ -1713,22 +1753,8 @@ export async function hydratePosts(
         ),
         pollsMap: new Map<string, PollSummary>(),
         filteredByMap: new Map<string, PostFilterMatch[]>(),
+        replyRuleListsMap: undefined,
       };
-
-  const replyRuleListIds: string[] = [];
-  for (const row of rows) {
-    if (row.reply_rules_json) {
-      const parsed = parseReplyRulesJson(row.reply_rules_json);
-      const ids = extractReplyRuleListIds(parsed);
-      for (const id of ids) {
-        replyRuleListIds.push(id);
-      }
-    }
-  }
-  const replyRuleListsMap =
-    replyRuleListIds.length > 0
-      ? await fetchReplyRuleListsMap(db, replyRuleListIds)
-      : undefined;
 
   return rows.map((row) => {
     const quotedPost =

@@ -27,6 +27,11 @@ import {
   truncatePostContentForList,
 } from '../src/lib/posts-query';
 import {
+  buildReplyRuleListsStatements,
+  fetchReplyRuleListsMap,
+  type ReplyRuleListRecord,
+} from '../src/lib/reply-policy';
+import {
   MAX_CONTENT_WARNING_LENGTH,
   MAX_IMAGE_ALT_LENGTH,
   MAX_POST_IMAGES,
@@ -882,6 +887,301 @@ describe('posts-query helper', () => {
       preparedSql.some((s) => s.includes('post_reposts')),
       false,
     );
+  });
+
+  it('hydratePosts merges reply rule list queries into a single db.batch round-trip and preserves privacy/deleted fallback', async () => {
+    const listRecords = new Map<string, ReplyRuleListRecord>([
+      [
+        'list-pub',
+        {
+          id: 'list-pub',
+          owner_id: 'author-1',
+          name: '公开列表',
+          visibility: 'public',
+        },
+      ],
+      [
+        'list-priv',
+        {
+          id: 'list-priv',
+          owner_id: 'author-1',
+          name: '私密好友',
+          visibility: 'private',
+        },
+      ],
+    ]);
+
+    const makeMockDb = () => {
+      let batchCalls = 0;
+      let standaloneAllCalls = 0;
+      const batchedSql: string[][] = [];
+
+      const db = {
+        prepare(sql: string) {
+          return {
+            bind(...params: unknown[]) {
+              return {
+                sql,
+                params,
+                async all() {
+                  standaloneAllCalls += 1;
+                  throw new Error(
+                    `Unexpected standalone .all() call for SQL: ${sql}`,
+                  );
+                },
+              };
+            },
+          };
+        },
+        async batch(stmts: Array<{ sql: string; params: unknown[] }>) {
+          batchCalls += 1;
+          batchedSql.push(stmts.map((s) => s.sql));
+          return stmts.map((stmt) => {
+            if (stmt.sql.includes('FROM user_lists')) {
+              const rows = stmt.params
+                .map((id) => listRecords.get(String(id)))
+                .filter((r): r is ReplyRuleListRecord => Boolean(r));
+              return { results: rows };
+            }
+            return { results: [] };
+          });
+        },
+      } as unknown as D1Database;
+
+      return {
+        db,
+        getStats: () => ({ batchCalls, standaloneAllCalls, batchedSql }),
+      };
+    };
+
+    const rowWithMentionsAndLists: PostRow = {
+      id: 'post-rr-1',
+      author_id: 'author-1',
+      content: 'List reply rules post',
+      image_url: '',
+      tags_json: '[]',
+      likes_count: 0,
+      comments_count: 0,
+      created_at: '2026-01-01T00:00:00.000Z',
+      author_nickname: 'Author1',
+      author_avatar_seed: 'seed-1',
+      has_mentions: 1,
+      has_feedback_ticket: 0,
+      has_poll: 0,
+      reply_policy: 'following',
+      reply_rules_json: JSON.stringify([
+        { type: 'list', listId: 'list-pub' },
+        { type: 'list', listId: 'list-priv' },
+        { type: 'list', listId: 'list-deleted' },
+      ]),
+    };
+
+    // 1. Non-author viewer with mentions + list rules: single db.batch containing both post_mentions and user_lists
+    const nonAuthorMock = makeMockDb();
+    const nonAuthorPosts = await hydratePosts(
+      nonAuthorMock.db,
+      [rowWithMentionsAndLists],
+      'viewer-2',
+    );
+    const nonAuthorStats = nonAuthorMock.getStats();
+    assert.equal(nonAuthorStats.batchCalls, 1);
+    assert.equal(nonAuthorStats.standaloneAllCalls, 0);
+    assert.equal(
+      nonAuthorStats.batchedSql[0].some((s) =>
+        s.includes('FROM post_mentions'),
+      ),
+      true,
+    );
+    assert.equal(
+      nonAuthorStats.batchedSql[0].some((s) => s.includes('FROM user_lists')),
+      true,
+    );
+    assert.deepEqual(nonAuthorPosts[0].replyRules, [
+      { type: 'list', listId: 'list-pub', listName: '公开列表' },
+      { type: 'list', listId: 'list-priv', listPrivate: true },
+    ]);
+
+    // 2. Author viewing own post with NO other enrichments (only replyRuleListIds triggers fetchPostEnrichments)
+    const authorOnlyListRow: PostRow = {
+      ...rowWithMentionsAndLists,
+      id: 'post-rr-2',
+      has_mentions: 0,
+    };
+    const authorMock = makeMockDb();
+    const authorPosts = await hydratePosts(
+      authorMock.db,
+      [authorOnlyListRow],
+      'author-1',
+    );
+    const authorStats = authorMock.getStats();
+    assert.equal(authorStats.batchCalls, 1);
+    assert.equal(authorStats.standaloneAllCalls, 0);
+    assert.equal(authorStats.batchedSql[0].length, 1);
+    assert.match(authorStats.batchedSql[0][0], /FROM user_lists/);
+    assert.deepEqual(authorPosts[0].replyRules, [
+      { type: 'list', listId: 'list-pub', listName: '公开列表' },
+      {
+        type: 'list',
+        listId: 'list-priv',
+        listName: '私密好友',
+        listPrivate: true,
+      },
+    ]);
+  });
+
+  it('hydratePosts and fetchReplyRuleListsMap batch >50 list IDs into a single db.batch round-trip', async () => {
+    const totalLists = 60;
+    const allListRecords = new Map<string, ReplyRuleListRecord>();
+    for (let i = 1; i <= totalLists; i += 1) {
+      const id = `list_${i}`;
+      allListRecords.set(id, {
+        id,
+        owner_id: 'author-1',
+        name: `列表 ${i}`,
+        visibility: 'public',
+      });
+    }
+
+    let batchCalls = 0;
+    let standaloneAllCalls = 0;
+    const chunkSizes: number[] = [];
+
+    const mockDb = {
+      prepare(sql: string) {
+        return {
+          bind(...params: unknown[]) {
+            return {
+              sql,
+              params,
+              async all() {
+                standaloneAllCalls += 1;
+                throw new Error('Unexpected serial .all() call');
+              },
+            };
+          },
+        };
+      },
+      async batch(stmts: Array<{ sql: string; params: unknown[] }>) {
+        batchCalls += 1;
+        return stmts.map((stmt) => {
+          assert.match(stmt.sql, /FROM user_lists/);
+          chunkSizes.push(stmt.params.length);
+          const rows = stmt.params
+            .map((id) => allListRecords.get(String(id)))
+            .filter((r): r is ReplyRuleListRecord => Boolean(r));
+          return { results: rows };
+        });
+      },
+    } as unknown as D1Database;
+
+    // 12 posts * 5 unique lists each = 60 unique list IDs (>50 chunk size)
+    const rows: PostRow[] = Array.from({ length: 12 }, (_, postIdx) => {
+      const start = postIdx * 5 + 1;
+      const rules = Array.from({ length: 5 }, (_, j) => ({
+        type: 'list' as const,
+        listId: `list_${start + j}`,
+      }));
+      return {
+        id: `post-chunk-${postIdx + 1}`,
+        author_id: 'author-1',
+        content: `Post ${postIdx + 1}`,
+        image_url: '',
+        tags_json: '[]',
+        likes_count: 0,
+        comments_count: 0,
+        created_at: '2026-01-01T00:00:00.000Z',
+        author_nickname: 'Author1',
+        author_avatar_seed: 'seed-1',
+        has_mentions: 0,
+        has_feedback_ticket: 0,
+        has_poll: 0,
+        reply_policy: 'following',
+        reply_rules_json: JSON.stringify(rules),
+      };
+    });
+
+    const hydrated = await hydratePosts(mockDb, rows, null);
+    assert.equal(batchCalls, 1);
+    assert.equal(standaloneAllCalls, 0);
+    assert.deepEqual(chunkSizes, [50, 10]);
+    assert.equal(hydrated.length, 12);
+    assert.deepEqual(hydrated[0].replyRules?.[0], {
+      type: 'list',
+      listId: 'list_1',
+      listName: '列表 1',
+    });
+    assert.deepEqual(hydrated[11].replyRules?.[4], {
+      type: 'list',
+      listId: 'list_60',
+      listName: '列表 60',
+    });
+
+    // Also verify fetchReplyRuleListsMap directly batches >50 IDs (deduplicating duplicates & empty strings)
+    batchCalls = 0;
+    chunkSizes.length = 0;
+    const idsWithDupes = [
+      '',
+      ...Array.from({ length: totalLists }, (_, i) => `list_${i + 1}`),
+      'list_1',
+      'list_60',
+    ];
+    const directMap = await fetchReplyRuleListsMap(mockDb, idsWithDupes);
+    assert.equal(batchCalls, 1);
+    assert.equal(standaloneAllCalls, 0);
+    assert.deepEqual(chunkSizes, [50, 10]);
+    assert.equal(directMap.size, totalLists);
+    assert.equal(directMap.get('list_60')?.name, '列表 60');
+
+    // Empty input produces zero statements and zero DB calls
+    batchCalls = 0;
+    assert.deepEqual(buildReplyRuleListsStatements(mockDb, []), []);
+    const emptyMap = await fetchReplyRuleListsMap(mockDb, ['', '']);
+    assert.equal(emptyMap.size, 0);
+    assert.equal(batchCalls, 0);
+  });
+
+  it('hydratePosts keeps zero D1 queries when reply_rules_json has only non-list rules and no other enrichments', async () => {
+    let dbTouched = false;
+    const mockDb = {
+      prepare() {
+        dbTouched = true;
+        throw new Error('should not be called');
+      },
+      batch() {
+        dbTouched = true;
+        throw new Error('should not be called');
+      },
+    } as unknown as D1Database;
+
+    const rows: PostRow[] = [
+      {
+        id: 'post-non-list-rules-1',
+        author_id: 'author-1',
+        content: 'Followers only',
+        image_url: '',
+        tags_json: '[]',
+        likes_count: 0,
+        comments_count: 0,
+        created_at: '2026-01-01T00:00:00.000Z',
+        author_nickname: 'Author1',
+        author_avatar_seed: 'seed-1',
+        has_mentions: 0,
+        has_feedback_ticket: 0,
+        has_poll: 0,
+        reply_policy: 'following',
+        reply_rules_json: JSON.stringify([
+          { type: 'followers' },
+          { type: 'mentioned' },
+        ]),
+      },
+    ];
+
+    const result = await hydratePosts(mockDb, rows, null);
+    assert.equal(dbTouched, false);
+    assert.deepEqual(result[0].replyRules, [
+      { type: 'followers' },
+      { type: 'mentioned' },
+    ]);
   });
 
   it('buildCommentMentionsStatementsForCommentIds splits into indexed comment and reply queries per chunk of 20', () => {
