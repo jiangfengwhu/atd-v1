@@ -6,7 +6,6 @@ import type {
 } from '@shared/accessibility-preferences';
 import type { CommentSortMode } from '@shared/comments';
 import type {
-  LabelPreferenceAction,
   LabelPreferences,
   MediaDisplayMode,
   PostSelfLabel,
