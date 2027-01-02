@@ -57,10 +57,10 @@ describe('settings list deep-link route compatibility', () => {
     );
   });
 
-  it('matches /settings and all 8 valid settings sections while returning null for unknown or extra-segment subpaths', () => {
+  it('matches /settings and all 9 valid settings sections while returning null for unknown or extra-segment subpaths', () => {
     assert.equal(matchSettingsSection('/settings'), 'profile');
     assert.equal(matchSettingsSection('/settings/'), 'profile');
-    assert.equal(SETTINGS_SECTIONS.length, 8);
+    assert.equal(SETTINGS_SECTIONS.length, 9);
 
     for (const section of SETTINGS_SECTIONS) {
       assert.equal(

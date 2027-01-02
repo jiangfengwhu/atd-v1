@@ -6,6 +6,7 @@ import {
   List,
   Loader2,
   LogIn,
+  Palette,
   Rss,
   Shield,
   ShieldCheck,
@@ -31,6 +32,12 @@ import {
 } from '@/lib/postingDefaults';
 import { buildFeedHref } from '@/lib/routes';
 import { syncPrivatePageSeoHead } from '@/lib/seo-head';
+import {
+  resolveSettingsNavigationGuard,
+  type SettingsDirtyGuardKind,
+  type SettingsDirtyRegistry,
+  shouldPromptBeforeUnload,
+} from '@/lib/settingsDirtyGuard';
 import {
   DEFAULT_SETTINGS_SECTION,
   getSettingsSectionMeta,
@@ -64,6 +71,11 @@ const FollowingFeedPreferencesPanel = React.lazy(() =>
     default: m.FollowingFeedPreferencesPanel,
   })),
 );
+const AppearancePreferencesPanel = React.lazy(() =>
+  import('@/components/AppearancePreferencesPanel').then((m) => ({
+    default: m.AppearancePreferencesPanel,
+  })),
+);
 const NotificationPreferencesPanel = React.lazy(() =>
   import('@/components/NotificationPreferencesDialog').then((m) => ({
     default: m.NotificationPreferencesPanel,
@@ -95,6 +107,7 @@ const SECTION_ICONS: Record<SettingsSectionId, typeof UserCheck> = {
   security: ShieldCheck,
   privacy: Shield,
   feed: Rss,
+  appearance: Palette,
   notifications: Bell,
   export: Download,
   lists: List,
@@ -136,16 +149,98 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   const [sessionSyncError, setSessionSyncError] = React.useState(false);
   const [user, setUser] = React.useState<UserProfile | null>(null);
   const [authDialogOpen, setAuthDialogOpen] = React.useState(false);
-  const [profileDirty, setProfileDirty] = React.useState(false);
-  const [profileBusy, setProfileBusy] = React.useState(false);
-  const [securityUnsavedRecoveryCodes, setSecurityUnsavedRecoveryCodes] =
-    React.useState(false);
+  const [dirtyRegistry, setDirtyRegistry] =
+    React.useState<SettingsDirtyRegistry>({});
   const [pendingNavigationPath, setPendingNavigationPath] = React.useState<
     string | null
   >(null);
   const mobileNavRefs = React.useRef<
     Partial<Record<SettingsSectionId, HTMLAnchorElement | null>>
   >({});
+
+  const updateSectionDirtyState = React.useCallback(
+    (
+      section: SettingsSectionId,
+      patch: {
+        dirty?: boolean;
+        busy?: boolean;
+        kind?: SettingsDirtyGuardKind;
+      },
+    ) => {
+      setDirtyRegistry((prev) => {
+        const current = prev[section] ?? { dirty: false, busy: false };
+        const nextDirty = patch.dirty ?? current.dirty;
+        const nextBusy = patch.busy ?? current.busy;
+        const nextKind = patch.kind ?? current.kind;
+        if (!nextDirty && !nextBusy) {
+          if (!(section in prev)) return prev;
+          const next = { ...prev };
+          delete next[section];
+          return next;
+        }
+        if (
+          current.dirty === nextDirty &&
+          current.busy === nextBusy &&
+          current.kind === nextKind
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [section]: {
+            dirty: nextDirty,
+            busy: nextBusy,
+            kind: nextKind,
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleProfileDirtyChange = React.useCallback(
+    (dirty: boolean) => {
+      updateSectionDirtyState('profile', { dirty, kind: 'profile' });
+    },
+    [updateSectionDirtyState],
+  );
+
+  const handleProfileBusyChange = React.useCallback(
+    (busy: boolean) => {
+      updateSectionDirtyState('profile', { busy, kind: 'profile' });
+    },
+    [updateSectionDirtyState],
+  );
+
+  const handleSecurityUnsavedRecoveryCodesChange = React.useCallback(
+    (dirty: boolean) => {
+      updateSectionDirtyState('security', {
+        dirty,
+        kind: 'security_recovery',
+      });
+    },
+    [updateSectionDirtyState],
+  );
+
+  const handleFeedPendingAutoSaveChange = React.useCallback(
+    (dirty: boolean) => {
+      updateSectionDirtyState('feed', {
+        dirty,
+        kind: 'pending_autosave',
+      });
+    },
+    [updateSectionDirtyState],
+  );
+
+  const handleAppearancePendingAutoSaveChange = React.useCallback(
+    (dirty: boolean) => {
+      updateSectionDirtyState('appearance', {
+        dirty,
+        kind: 'pending_autosave',
+      });
+    },
+    [updateSectionDirtyState],
+  );
 
   const activeSection = React.useMemo(
     () => matchSettingsSection(pathname),
@@ -202,6 +297,9 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
           ...(detail.defaultReplyPolicy !== undefined
             ? { defaultReplyPolicy: detail.defaultReplyPolicy }
             : {}),
+          ...(detail.defaultReplyRules !== undefined
+            ? { defaultReplyRules: detail.defaultReplyRules }
+            : {}),
           ...(detail.defaultQuotePolicy !== undefined
             ? { defaultQuotePolicy: detail.defaultQuotePolicy }
             : {}),
@@ -249,37 +347,58 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   }, [activeSection, authLoading, hasAuthenticatedUser]);
 
   React.useEffect(() => {
-    if (activeSection !== 'profile' || !user) {
-      setProfileDirty(false);
-      setProfileBusy(false);
-    }
-    if (activeSection !== 'security' || !user) {
-      setSecurityUnsavedRecoveryCodes(false);
-    }
-    if (
-      !user ||
-      (activeSection !== 'profile' && activeSection !== 'security')
-    ) {
+    if (!user) {
+      setDirtyRegistry({});
       setPendingNavigationPath(null);
+      return;
     }
+    setDirtyRegistry((prev) => {
+      const next: SettingsDirtyRegistry = {};
+      if (activeSection && prev[activeSection]) {
+        next[activeSection] = prev[activeSection];
+      }
+      return Object.keys(next).length === Object.keys(prev).length
+        ? prev
+        : next;
+    });
+    setPendingNavigationPath(null);
   }, [activeSection, user]);
+
+  const activeGuardDecision = React.useMemo(
+    () => resolveSettingsNavigationGuard(activeSection, dirtyRegistry),
+    [activeSection, dirtyRegistry],
+  );
+
+  React.useEffect(() => {
+    if (!shouldPromptBeforeUnload(activeSection, dirtyRegistry)) {
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [activeSection, dirtyRegistry]);
 
   const requestNavigate = React.useCallback(
     (nextPath: string) => {
-      if (activeSection === 'profile' && profileBusy) {
+      const decision = resolveSettingsNavigationGuard(
+        activeSection,
+        dirtyRegistry,
+      );
+      if (decision.action === 'block_busy') {
         return;
       }
-      if (activeSection === 'profile' && profileDirty) {
-        setPendingNavigationPath(nextPath);
-        return;
-      }
-      if (activeSection === 'security' && securityUnsavedRecoveryCodes) {
+      if (decision.action === 'confirm_discard') {
         setPendingNavigationPath(nextPath);
         return;
       }
       navigateToPath(nextPath);
     },
-    [activeSection, profileBusy, profileDirty, securityUnsavedRecoveryCodes],
+    [activeSection, dirtyRegistry],
   );
 
   const handleSelectSection = (section: SettingsSectionId) => {
@@ -295,15 +414,16 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
   const handleConfirmDiscardNavigation = React.useCallback(() => {
     const targetPath = pendingNavigationPath;
     setPendingNavigationPath(null);
-    setProfileDirty(false);
-    setSecurityUnsavedRecoveryCodes(false);
+    setDirtyRegistry({});
     if (targetPath) {
       navigateToPath(targetPath);
     }
   }, [pendingNavigationPath]);
 
-  const isSecurityRecoveryGuard =
-    activeSection === 'security' && securityUnsavedRecoveryCodes;
+  const activeDiscardDialog =
+    activeGuardDecision.action === 'confirm_discard'
+      ? activeGuardDecision.dialog
+      : null;
 
   return (
     <div
@@ -564,8 +684,8 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                       <ProfileSettingsPanel
                         active
                         user={user}
-                        onDirtyChange={setProfileDirty}
-                        onBusyChange={setProfileBusy}
+                        onDirtyChange={handleProfileDirtyChange}
+                        onBusyChange={handleProfileBusyChange}
                         onUpdated={(updated) => {
                           setUser(updated);
                           showToast('个人资料已保存', 'success');
@@ -613,7 +733,7 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                         }}
                         onOpenDataExport={() => handleSelectSection('export')}
                         onUnsavedRecoveryCodesChange={
-                          setSecurityUnsavedRecoveryCodes
+                          handleSecurityUnsavedRecoveryCodesChange
                         }
                         onNotify={(msg, tone = 'info') => showToast(msg, tone)}
                       />
@@ -718,6 +838,8 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                                     defaults.defaultPostVisibility,
                                   defaultReplyPolicy:
                                     defaults.defaultReplyPolicy,
+                                  defaultReplyRules:
+                                    defaults.defaultReplyRules ?? null,
                                   defaultQuotePolicy:
                                     defaults.defaultQuotePolicy,
                                   defaultSensitiveMedia:
@@ -726,6 +848,24 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                               : prev,
                           );
                         }}
+                        onPendingAutoSaveChange={
+                          handleFeedPendingAutoSaveChange
+                        }
+                        onOpenUser={(targetUserId) =>
+                          navigateToPath(
+                            `/users/${encodeURIComponent(targetUserId)}`,
+                          )
+                        }
+                        onToast={showToast}
+                      />
+                    )}
+
+                    {activeSection === 'appearance' && (
+                      <AppearancePreferencesPanel
+                        user={user}
+                        theme={theme}
+                        resolvedTheme={resolvedTheme}
+                        setTheme={setTheme}
                         onDisplayPreferencesUpdated={(prefs) => {
                           setUser((prev) =>
                             prev
@@ -757,10 +897,8 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                               : prev,
                           );
                         }}
-                        onOpenUser={(targetUserId) =>
-                          navigateToPath(
-                            `/users/${encodeURIComponent(targetUserId)}`,
-                          )
+                        onPendingAutoSaveChange={
+                          handleAppearancePendingAutoSaveChange
                         }
                         onToast={showToast}
                       />
@@ -845,29 +983,22 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
       )}
 
       <ConfirmDialog
-        open={pendingNavigationPath !== null}
+        open={pendingNavigationPath !== null && activeDiscardDialog !== null}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
             setPendingNavigationPath(null);
           }
         }}
         testId={
-          isSecurityRecoveryGuard
-            ? 'settings-security-recovery-discard-dialog'
-            : 'settings-profile-discard-dialog'
+          activeDiscardDialog?.testId ?? 'settings-profile-discard-dialog'
         }
-        title={
-          isSecurityRecoveryGuard
-            ? '尚未备份一次性备用恢复码'
-            : '放弃未保存的个人资料更改？'
-        }
+        title={activeDiscardDialog?.title ?? '放弃未保存的更改？'}
         description={
-          isSecurityRecoveryGuard
-            ? '尚未复制或下载恢复码，离开安全中心后将无法再次查看这些一次性备用恢复码。建议先返回保存。'
-            : '你对个人资料所做的修改（含已上传待保存的头像或封面）尚未保存，离开当前页面后这些更改将被丢弃。'
+          activeDiscardDialog?.description ??
+          '当前存在尚未保存的更改，离开当前页面后这些更改将被丢弃。'
         }
-        cancelLabel={isSecurityRecoveryGuard ? '返回保存' : '继续编辑'}
-        confirmLabel={isSecurityRecoveryGuard ? '仍要离开' : '放弃更改'}
+        cancelLabel={activeDiscardDialog?.cancelLabel ?? '继续编辑'}
+        confirmLabel={activeDiscardDialog?.confirmLabel ?? '放弃更改'}
         variant="destructive"
         onConfirm={handleConfirmDiscardNavigation}
       />

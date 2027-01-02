@@ -3,6 +3,7 @@ export type SettingsSectionId =
   | 'security'
   | 'privacy'
   | 'feed'
+  | 'appearance'
   | 'notifications'
   | 'export'
   | 'lists'
@@ -29,7 +30,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     path: '/settings/security',
     label: '账号与安全',
     shortLabel: '安全',
-    description: '管理活跃登录设备、绑定邮箱，以及临时停用或永久注销账号。',
+    description:
+      '管理活跃登录设备、近期登录历史、双重验证（2FA）与备用恢复码、绑定邮箱，以及临时停用或永久注销账号。',
   },
   {
     id: 'privacy',
@@ -37,7 +39,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: '隐私与屏蔽',
     shortLabel: '隐私',
     description:
-      '管理私密账号与关注审批，以及拉黑名单、屏蔽用户、屏蔽词规则与静音对话。',
+      '管理私密账号与关注审批、私信接收权限与已读回执，以及拉黑名单、屏蔽用户、屏蔽词规则与静音对话。',
   },
   {
     id: 'feed',
@@ -45,7 +47,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: '内容与发帖偏好',
     shortLabel: '内容偏好',
     description:
-      '管理关注时间线过滤与已隐藏转发账号，以及默认发帖策略、内容阅读语言、默认发帖语言与图片 Alt 文本偏好。',
+      '管理关注时间线过滤与已隐藏转发账号，以及默认发帖策略、内容阅读语言与默认发帖语言。',
+  },
+  {
+    id: 'appearance',
+    path: '/settings/appearance',
+    label: '外观与无障碍',
+    shortLabel: '外观',
+    description:
+      '切换深浅色主题，管理敏感媒体与分类自标记展示、内容警告展开、操作二次确认，以及全局字号、字体、高对比度、动效与图片 Alt 文本偏好。',
   },
   {
     id: 'notifications',

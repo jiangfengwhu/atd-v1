@@ -31,6 +31,7 @@ import { cn } from '@/lib/utils';
 export interface DisplayPreferencesCardProps {
   user: UserProfile | null;
   onDisplayPreferencesUpdated?: (prefs: DisplayPreferences) => void;
+  onPendingChange?: (pending: boolean) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -81,6 +82,7 @@ const LABEL_ACTION_TOAST_LABELS: Record<LabelPreferenceAction, string> = {
 export function DisplayPreferencesCard({
   user,
   onDisplayPreferencesUpdated,
+  onPendingChange,
   onNotify,
 }: DisplayPreferencesCardProps) {
   const syncedPrefs = useDisplayPreferences(user);
@@ -103,6 +105,7 @@ export function DisplayPreferencesCard({
         }
       },
       onUpdated: onDisplayPreferencesUpdated,
+      onPendingChange,
       onNotify,
       fallbackErrorMessage: '更新内容展示偏好失败，请稍后重试',
     });

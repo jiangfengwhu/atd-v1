@@ -137,10 +137,20 @@ test.describe('Post language tagging, structured filter, and preferred reading l
     const langCard = page.getByTestId('language-preferences-card');
     await expect(langCard).toBeVisible();
 
+    const langSaveResPromise = page.waitForResponse(
+      (res) =>
+        res.url().endsWith('/api/users/me/language-preferences') &&
+        res.request().method() === 'PUT',
+    );
     await langCard.getByTestId('preferred-language-toggle-en').click();
     await langCard
       .getByTestId('default-post-language-select')
       .selectOption('ja');
+    const langSaveRes = await langSaveResPromise;
+    expect(langSaveRes.status()).toBe(200);
+    await expect(
+      langCard.getByTestId('language-preferences-save-status'),
+    ).toContainText('已自动保存');
 
     if (shouldCapture) {
       await langCard.scrollIntoViewIfNeeded();
@@ -149,11 +159,6 @@ test.describe('Post language tagging, structured filter, and preferred reading l
         fullPage: false,
       });
     }
-
-    await langCard.getByTestId('save-language-preferences-btn').click();
-    await expect(
-      langCard.getByTestId('save-language-preferences-btn'),
-    ).toBeDisabled();
 
     // Reload settings page and confirm persisted values
     await page.reload();

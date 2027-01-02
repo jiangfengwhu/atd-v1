@@ -14,7 +14,7 @@ import {
 
 describe('Following feed preferences settings route registration', () => {
   it('registers feed section in SETTINGS_SECTIONS with expected metadata', () => {
-    assert.equal(SETTINGS_SECTIONS.length, 8);
+    assert.equal(SETTINGS_SECTIONS.length, 9);
     const feedSection = SETTINGS_SECTIONS.find((s) => s.id === 'feed');
     assert.ok(feedSection, 'feed section should exist in SETTINGS_SECTIONS');
     assert.equal(feedSection.path, '/settings/feed');
